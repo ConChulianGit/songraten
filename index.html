@@ -4,9 +4,10 @@
 <title>Songraten</title>
 <style>
 body{font-family:system-ui,sans-serif;background:#14141c;color:#fff;max-width:28rem;margin:auto;padding:1rem;text-align:center}
-input,select,button{font-size:1rem;padding:.8rem;width:100%;box-sizing:border-box;margin:.35rem 0;border-radius:.6rem;border:0}
+input,button{font-size:1rem;padding:.8rem;width:100%;box-sizing:border-box;margin:.35rem 0;border-radius:.6rem;border:0}
 button{background:#7c5cff;color:#fff;font-weight:600}
 .sec{background:#33333f}
+#reveal{background:#1e9e50}
 #year{font-size:4rem;font-weight:800;margin:.5rem 0}
 [hidden]{display:none}
 </style></head><body>
@@ -18,11 +19,9 @@ button{background:#7c5cff;color:#fff;font-weight:600}
 </div>
 <div id="game" hidden>
   <input id="pl" placeholder="Link deiner Playlist">
-  <select id="dev"></select>
-  <button id="refresh" class="sec">Geräte neu suchen</button>
   <button id="next">Neuer Song</button>
-  <button id="pause" class="sec">Pause</button>
-  <button id="reveal" class="sec" hidden>Aufdecken</button>
+  <button id="pause" class="sec">Pause / Play</button>
+  <button id="reveal" hidden>Aufdecken</button>
   <div id="sol" hidden>
     <div id="year"></div><h2 id="title"></h2><p id="artist"></p>
     <button id="fix" class="sec">Jahr korrigieren</button>
@@ -58,14 +57,21 @@ async function token(params){
 async function api(path,opt={}){
   if(Date.now()>get("tok").exp) await token({grant_type:"refresh_token",refresh_token:get("tok").r});
   const r=await fetch("https://api.spotify.com/v1"+path,{...opt,headers:{Authorization:"Bearer "+get("tok").a}});
-  if(!r.ok) throw Error("Spotify-Fehler "+r.status+(r.status==404?": Spotify-App öffnen, kurz etwas abspielen, Geräte neu suchen.":r.status==403?": Ist es deine eigene Playlist und dein Konto freigeschaltet?":""));
+  if(!r.ok) throw Error("Spotify-Fehler "+r.status+(r.status==404?": Spotify-App öffnen und kurz etwas abspielen.":r.status==403?": Ist es deine eigene Playlist und dein Konto freigeschaltet?":""));
   const t=await r.text();
   try{return t?JSON.parse(t):null}catch{return null}
 }
-async function devices(){
+async function device(){
   const d=(await api("/me/player/devices")).devices;
-  $("dev").replaceChildren(...d.map(x=>new Option(x.name,x.id,false,x.is_active)));
-  say(d.length?"":"Kein Gerät gefunden. Öffne die Spotify-App und spiele kurz etwas ab.");
+  const x=d.find(x=>x.is_active)||d[0];
+  if(!x) throw Error("Kein Gerät gefunden. Öffne die Spotify-App und spiele kurz etwas ab.");
+  return "?device_id="+encodeURIComponent(x.id);
+}
+async function toggle(){
+  const st=await api("/me/player");
+  if(st&&st.is_playing) await api("/me/player/pause",{method:"PUT"});
+  else await api("/me/player/play"+await device(),{method:"PUT"});
+  say("");
 }
 async function load(){
   const id=($("pl").value.match(/playlist[\/:]([A-Za-z0-9]+)/)||[])[1];
@@ -87,8 +93,7 @@ async function next(){
   const open=tracks.filter(t=>!played.includes(t.id));
   if(!open.length) return say("Alle Songs gespielt. Bitte zurücksetzen.");
   const t=open[Math.floor(Math.random()*open.length)];
-  const dev=$("dev").value;
-  await api("/me/player/play"+(dev?"?device_id="+encodeURIComponent(dev):""),{method:"PUT",body:JSON.stringify({uris:[t.uri]})});
+  await api("/me/player/play"+await device(),{method:"PUT",body:JSON.stringify({uris:[t.uri]})});
   cur=t; set("played",[...played,t.id]);
   $("sol").hidden=true; $("reveal").hidden=false;
   say(`Song läuft (${open.length-1} übrig)`);
@@ -102,8 +107,7 @@ function reveal(){
 const run=f=>async()=>{try{await f()}catch(e){say(e.message)}};
 $("login").onclick=run(login);
 $("next").onclick=run(next);
-$("refresh").onclick=run(devices);
-$("pause").onclick=run(()=>api("/me/player/pause",{method:"PUT"}));
+$("pause").onclick=run(toggle);
 $("reveal").onclick=reveal;
 $("reset").onclick=()=>{set("played",[]);say("Zurückgesetzt.")};
 $("fix").onclick=()=>{const y=prompt("Richtiges Jahr:");if(/^\d{4}$/.test(y||"")){set("years",{...get("years",{}),[cur.id]:y});reveal();}};
@@ -111,6 +115,6 @@ run(async()=>{
   $("cid").value=get("cid","");$("pl").value=get("pl","");
   const code=new URLSearchParams(location.search).get("code");
   if(code){history.replaceState(null,"",REDIRECT);await token({grant_type:"authorization_code",code,redirect_uri:REDIRECT,code_verifier:get("ver")});}
-  if(get("tok")){$("setup").hidden=true;$("game").hidden=false;await devices();}
+  if(get("tok")){$("setup").hidden=true;$("game").hidden=false;}
 })();
 </script></body></html>
