@@ -23,7 +23,7 @@ button{background:#7c5cff;color:#fff;font-weight:600}
   <button id="pause" class="sec">Pause / Play</button>
   <button id="reveal" hidden>Aufdecken</button>
   <div id="sol" hidden>
-    <div id="year"></div><h2 id="title"></h2><p id="artist"></p>
+    <div id="year"></div><h2 id="title"></h2><p id="artist"></p><p id="src"></p>
     <button id="fix" class="sec">Jahr korrigieren</button>
   </div>
   <button id="reset" class="sec">Gespielte Songs zurücksetzen</button>
@@ -94,12 +94,32 @@ async function next(){
   if(!open.length) return say("Alle Songs gespielt. Bitte zurücksetzen.");
   const t=open[Math.floor(Math.random()*open.length)];
   await api("/me/player/play"+await device(),{method:"PUT",body:JSON.stringify({uris:[t.uri]})});
-  cur=t; set("played",[...played,t.id]);
+  cur=t; t.mb=t.mb||mbYear(t).catch(()=>null); set("played",[...played,t.id]);
   $("sol").hidden=true; $("reveal").hidden=false;
   say(`Song läuft (${open.length-1} übrig)`);
 }
-function reveal(){
-  $("year").textContent=get("years",{})[cur.id]||(cur.album.release_date||"?").slice(0,4);
+const norm=s=>s.normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase().replace(/&/g,"and").replace(/[^\p{L}\p{N}]/gu,"");
+const clean=s=>s.replace(/\s+-\s+.*(remaster|version|edit|mix|mono|stereo|live|anniversary|from ).*$/i,"")
+  .replace(/\s*[([][^)\]]*(remaster|version|edit|mix|feat|mono|stereo|live|anniversary|from )[^)\]]*[)\]]/ig,"").trim();
+// Frühestes Jahr laut MusicBrainz (gleicher Titel und Interpret), sonst null
+async function mbYear(t){
+  const title=clean(t.name), artist=t.artists[0].name;
+  const q=s=>'"'+s.replace(/["\\]/g,"\\$&")+'"';
+  const r=await fetch("https://musicbrainz.org/ws/2/recording?fmt=json&limit=100&query="+
+    encodeURIComponent(`recording:${q(title)} AND artist:${q(artist)}`),{signal:AbortSignal.timeout(6000)});
+  if(!r.ok) return null;
+  const years=(await r.json()).recordings
+    .filter(x=>norm(clean(x.title))===norm(title)&&(x["artist-credit"]||[]).some(c=>norm(c.name)===norm(artist)))
+    .map(x=>parseInt(x["first-release-date"],10)).filter(y=>y>1900);
+  return years.length?Math.min(...years):null;
+}
+async function reveal(){
+  const t=cur, mb=await t.mb;
+  if(t!==cur) return;
+  const sp=parseInt(cur.album.release_date,10)||null, own=get("years",{})[cur.id];
+  const found=[sp,mb].filter(Boolean);
+  $("year").textContent=own||(found.length?Math.min(...found):"?");
+  $("src").textContent=own?"Von dir korrigiert":`Spotify: ${sp||"?"} · MusicBrainz: ${mb||"nicht gefunden"}`;
   $("title").textContent=cur.name;
   $("artist").textContent=cur.artists.map(a=>a.name).join(", ");
   $("sol").hidden=false;
@@ -108,7 +128,7 @@ const run=f=>async()=>{try{await f()}catch(e){say(e.message)}};
 $("login").onclick=run(login);
 $("next").onclick=run(next);
 $("pause").onclick=run(toggle);
-$("reveal").onclick=reveal;
+$("reveal").onclick=run(reveal);
 $("reset").onclick=()=>{set("played",[]);say("Zurückgesetzt.")};
 $("fix").onclick=()=>{const y=prompt("Richtiges Jahr:");if(/^\d{4}$/.test(y||"")){set("years",{...get("years",{}),[cur.id]:y});reveal();}};
 run(async()=>{
