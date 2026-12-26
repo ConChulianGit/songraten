@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="de"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Songraten</title>
+<style>
+body{font-family:system-ui,sans-serif;background:#14141c;color:#fff;max-width:28rem;margin:auto;padding:1rem;text-align:center}
+input,select,button{font-size:1rem;padding:.8rem;width:100%;box-sizing:border-box;margin:.35rem 0;border-radius:.6rem;border:0}
+button{background:#7c5cff;color:#fff;font-weight:600}
+.sec{background:#33333f}
+#year{font-size:4rem;font-weight:800;margin:.5rem 0}
+[hidden]{display:none}
+</style></head><body>
+<h1>Songraten</h1>
+<p id="msg"></p>
+<div id="setup">
+  <input id="cid" placeholder="Client ID">
+  <button id="login">Mit Spotify anmelden</button>
+</div>
+<div id="game" hidden>
+  <input id="pl" placeholder="Link deiner Playlist">
+  <select id="dev"></select>
+  <button id="refresh" class="sec">Geräte neu suchen</button>
+  <button id="next">Neuer Song</button>
+  <button id="pause" class="sec">Pause</button>
+  <button id="reveal" class="sec" hidden>Aufdecken</button>
+  <div id="sol" hidden>
+    <div id="year"></div><h2 id="title"></h2><p id="artist"></p>
+    <button id="fix" class="sec">Jahr korrigieren</button>
+  </div>
+  <button id="reset" class="sec">Gespielte Songs zurücksetzen</button>
+</div>
+<script>
+const $=id=>document.getElementById(id);
+const get=(k,d=null)=>{try{return JSON.parse(localStorage.getItem(k))??d}catch{return d}};
+const set=(k,v)=>localStorage.setItem(k,JSON.stringify(v));
+const REDIRECT=location.origin+location.pathname;
+let tracks=[],loaded="",cur=null;
+const say=t=>$("msg").textContent=t;
+const b64=a=>btoa(String.fromCharCode(...a)).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"");
+
+async function login(){
+  const cid=$("cid").value.trim(); if(!cid) return say("Bitte Client ID eintragen.");
+  set("cid",cid);
+  const ver=b64(crypto.getRandomValues(new Uint8Array(64)));
+  set("ver",ver);
+  const ch=b64(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(ver))));
+  location.href="https://accounts.spotify.com/authorize?"+new URLSearchParams({
+    client_id:cid,response_type:"code",redirect_uri:REDIRECT,code_challenge_method:"S256",code_challenge:ch,
+    scope:"playlist-read-private playlist-read-collaborative user-read-playback-state user-modify-playback-state"});
+}
+async function token(params){
+  const r=await fetch("https://accounts.spotify.com/api/token",{method:"POST",
+    body:new URLSearchParams({client_id:get("cid"),...params})});
+  if(!r.ok){localStorage.removeItem("tok");throw Error("Anmeldung abgelaufen. Seite neu laden.");}
+  const j=await r.json(), old=get("tok",{});
+  set("tok",{a:j.access_token,r:j.refresh_token||old.r,exp:Date.now()+(j.expires_in-60)*1000});
+}
+async function api(path,opt={}){
+  if(Date.now()>get("tok").exp) await token({grant_type:"refresh_token",refresh_token:get("tok").r});
+  const r=await fetch("https://api.spotify.com/v1"+path,{...opt,headers:{Authorization:"Bearer "+get("tok").a}});
+  if(!r.ok) throw Error("Spotify-Fehler "+r.status+(r.status==404?": Spotify-App öffnen, kurz etwas abspielen, Geräte neu suchen.":r.status==403?": Ist es deine eigene Playlist und dein Konto freigeschaltet?":""));
+  const t=await r.text();
+  try{return t?JSON.parse(t):null}catch{return null}
+}
+async function devices(){
+  const d=(await api("/me/player/devices")).devices;
+  $("dev").replaceChildren(...d.map(x=>new Option(x.name,x.id,false,x.is_active)));
+  say(d.length?"":"Kein Gerät gefunden. Öffne die Spotify-App und spiele kurz etwas ab.");
+}
+async function load(){
+  const id=($("pl").value.match(/playlist[\/:]([A-Za-z0-9]+)/)||[])[1];
+  if(!id) throw Error("Bitte einen Playlist-Link eintragen.");
+  if(id===loaded) return;
+  set("pl",$("pl").value);
+  const all=[];
+  for(let off=0;;off+=50){
+    const p=await api(`/playlists/${id}/items?limit=50&offset=${off}`);
+    for(const e of p.items){const t=e.item||e.track; if(t&&t.type==="track"&&!e.is_local) all.push(t);}
+    if(!p.next) break;
+  }
+  if(!all.length) throw Error("Keine Songs gefunden.");
+  tracks=all;loaded=id;
+}
+async function next(){
+  await load();
+  const played=get("played",[]);
+  const open=tracks.filter(t=>!played.includes(t.id));
+  if(!open.length) return say("Alle Songs gespielt. Bitte zurücksetzen.");
+  const t=open[Math.floor(Math.random()*open.length)];
+  const dev=$("dev").value;
+  await api("/me/player/play"+(dev?"?device_id="+encodeURIComponent(dev):""),{method:"PUT",body:JSON.stringify({uris:[t.uri]})});
+  cur=t; set("played",[...played,t.id]);
+  $("sol").hidden=true; $("reveal").hidden=false;
+  say(`Song läuft (${open.length-1} übrig)`);
+}
+function reveal(){
+  $("year").textContent=get("years",{})[cur.id]||(cur.album.release_date||"?").slice(0,4);
+  $("title").textContent=cur.name;
+  $("artist").textContent=cur.artists.map(a=>a.name).join(", ");
+  $("sol").hidden=false;
+}
+const run=f=>async()=>{try{await f()}catch(e){say(e.message)}};
+$("login").onclick=run(login);
+$("next").onclick=run(next);
+$("refresh").onclick=run(devices);
+$("pause").onclick=run(()=>api("/me/player/pause",{method:"PUT"}));
+$("reveal").onclick=reveal;
+$("reset").onclick=()=>{set("played",[]);say("Zurückgesetzt.")};
+$("fix").onclick=()=>{const y=prompt("Richtiges Jahr:");if(/^\d{4}$/.test(y||"")){set("years",{...get("years",{}),[cur.id]:y});reveal();}};
+run(async()=>{
+  $("cid").value=get("cid","");$("pl").value=get("pl","");
+  const code=new URLSearchParams(location.search).get("code");
+  if(code){history.replaceState(null,"",REDIRECT);await token({grant_type:"authorization_code",code,redirect_uri:REDIRECT,code_verifier:get("ver")});}
+  if(get("tok")){$("setup").hidden=true;$("game").hidden=false;await devices();}
+})();
+</script></body></html>
