@@ -9,9 +9,10 @@ button{background:#7c5cff;color:#fff;font-weight:600}
 .sec{background:#33333f}
 #reveal{background:#1e9e50}
 #year{font-size:4rem;font-weight:800;margin:.5rem 0}
+#msg.err{color:#ff5c5c;font-weight:600}
 [hidden]{display:none}
 </style></head><body>
-<h1>Songraten</h1>
+<h1 id="head">Songraten</h1>
 <p id="msg"></p>
 <div id="setup">
   <input id="cid" placeholder="Client ID">
@@ -25,6 +26,7 @@ button{background:#7c5cff;color:#fff;font-weight:600}
   <div id="sol" hidden>
     <div id="year"></div><h2 id="title"></h2><p id="artist"></p><p id="src"></p>
     <button id="fix" class="sec">Jahr korrigieren</button>
+    <button id="google" class="sec">Google fragen</button>
   </div>
   <button id="reset" class="sec">Gespielte Songs zurücksetzen</button>
 </div>
@@ -34,11 +36,11 @@ const get=(k,d=null)=>{try{return JSON.parse(localStorage.getItem(k))??d}catch{r
 const set=(k,v)=>localStorage.setItem(k,JSON.stringify(v));
 const REDIRECT=location.origin+location.pathname;
 let tracks=[],loaded="",cur=null;
-const say=t=>$("msg").textContent=t;
+const say=(t,err)=>{$("msg").textContent=t;$("msg").className=err?"err":"";};
 const b64=a=>btoa(String.fromCharCode(...a)).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"");
 
 async function login(){
-  const cid=$("cid").value.trim(); if(!cid) return say("Bitte Client ID eintragen.");
+  const cid=$("cid").value.trim(); if(!cid) return say("Bitte Client ID eintragen.",true);
   set("cid",cid);
   const ver=b64(crypto.getRandomValues(new Uint8Array(64)));
   set("ver",ver);
@@ -78,6 +80,7 @@ async function load(){
   if(!id) throw Error("Bitte einen Playlist-Link eintragen.");
   if(id===loaded) return;
   set("pl",$("pl").value);
+  const info=await api(`/playlists/${id}`);
   const all=[];
   for(let off=0;;off+=50){
     const p=await api(`/playlists/${id}/items?limit=50&offset=${off}`);
@@ -86,12 +89,13 @@ async function load(){
   }
   if(!all.length) throw Error("Keine Songs gefunden.");
   tracks=all;loaded=id;
+  $("head").textContent=document.title=info.name;
 }
 async function next(){
   await load();
   const played=get("played",[]);
   const open=tracks.filter(t=>!played.includes(t.id));
-  if(!open.length) return say("Alle Songs gespielt. Bitte zurücksetzen.");
+  if(!open.length) return say("Alle Songs gespielt. Bitte zurücksetzen.",true);
   const t=open[Math.floor(Math.random()*open.length)];
   await api("/me/player/play"+await device(),{method:"PUT",body:JSON.stringify({uris:[t.uri]})});
   cur=t; t.mb=t.mb||mbYear(t).catch(()=>null); set("played",[...played,t.id]);
@@ -124,17 +128,20 @@ async function reveal(){
   $("artist").textContent=cur.artists.map(a=>a.name).join(", ");
   $("sol").hidden=false;
 }
-const run=f=>async()=>{try{await f()}catch(e){say(e.message)}};
+const run=f=>async()=>{try{await f()}catch(e){say(e.message,true)}};
 $("login").onclick=run(login);
 $("next").onclick=run(next);
 $("pause").onclick=run(toggle);
 $("reveal").onclick=run(reveal);
+$("pl").onchange=run(load);
+$("google").onclick=()=>window.open("https://www.google.com/search?udm=50&q="+
+  encodeURIComponent(`${clean(cur.name)}, ${cur.artists.map(a=>a.name).join(", ")}, Erscheinungsjahr`),"_blank","noopener");
 $("reset").onclick=()=>{set("played",[]);say("Zurückgesetzt.")};
 $("fix").onclick=()=>{const y=prompt("Richtiges Jahr:");if(/^\d{4}$/.test(y||"")){set("years",{...get("years",{}),[cur.id]:y});reveal();}};
 run(async()=>{
   $("cid").value=get("cid","");$("pl").value=get("pl","");
   const code=new URLSearchParams(location.search).get("code");
   if(code){history.replaceState(null,"",REDIRECT);await token({grant_type:"authorization_code",code,redirect_uri:REDIRECT,code_verifier:get("ver")});}
-  if(get("tok")){$("setup").hidden=true;$("game").hidden=false;}
+  if(get("tok")){$("setup").hidden=true;$("game").hidden=false;if($("pl").value) await load();}
 })();
 </script></body></html>
